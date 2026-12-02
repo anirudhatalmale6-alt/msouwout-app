@@ -37,8 +37,15 @@ jobs:
               except Exception:
                   return r.status_code, r.text
 
-          _, apps = get("apps", **{"filter[bundleId]": "com.msouwout.app"})
+          code0, apps = get("apps", **{"filter[bundleId]": "com.msouwout.app"})
+          if code0 != 200 or "data" not in apps:
+              # 3 Dec 2026: say WHY instead of KeyError (expired/revoked key, missing role...)
+              print("ASC API answered", code0, json.dumps(apps)[:600]); raise SystemExit(1)
           app = apps["data"][0]
+          _, blds = get("builds", **{"filter[app]": app["id"], "sort": "-uploadedDate", "limit": 5})
+          print("\n=== latest builds ===")
+          for b in (blds.get("data") or []):
+              a = b["attributes"]; print(" ", a.get("version"), a.get("uploadedDate"), a.get("processingState"), "expired=", a.get("expired"))
           app_id = app["id"]
           print("APP", app_id, app["attributes"]["name"])
 
