@@ -19,6 +19,9 @@ on:
         description: 'Check everything but do not actually submit'
         type: boolean
         default: false
+      version:
+        description: 'App Store version to submit (created if missing, the newest build of it is attached)'
+        default: '1.1.5'
 
 jobs:
   submit:
@@ -71,6 +74,7 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
           DRY_RUN: ${{ inputs.dry_run }}
+          APP_VERSION: ${{ inputs.version }}
         run: |
           pip install pyjwt cryptography requests --quiet
           python3 - <<'PY'
@@ -99,6 +103,46 @@ jobs:
           _, apps = call("GET", "apps", params={"filter[bundleId]": BUNDLE})
           app_id = apps["data"][0]["id"]
           print("App:", app_id, apps["data"][0]["attributes"]["name"])
+
+          # ── 3 Dec 2026: an UPDATE (1.1.5) needs what the first release did not ──────────────────
+          # the new App Store version, its build attached, export compliance answered, and
+          # "What's New" filled in. Each step reads Apple's state first, so a re-run is safe.
+          VER = (os.environ.get("APP_VERSION") or "").strip()
+          WHATS_NEW = {
+              "en": "MsouWout now opens the full ecosystem on the home screen: rides, deliveries, shopping on MyPlopPlop, event tickets and LajanMaker. The app always loads the latest version of MsouWout, so improvements reach you without a new download.",
+              "fr": "MsouWout ouvre désormais tout l’écosystème dès l’accueil : courses, livraisons, achats sur MyPlopPlop, billets d’événements et LajanMaker. L’application charge toujours la dernière version de MsouWout.",
+          }
+          if VER:
+              build = None
+              for _ in range(40):          # up to ~20 min for a fresh upload to finish processing
+                  _, bl = call("GET", "builds", params={"filter[app]": app_id, "filter[preReleaseVersion.version]": VER,
+                                                         "sort": "-uploadedDate", "limit": 1})
+                  build = (bl.get("data") or [None])[0]
+                  if build and build["attributes"].get("processingState") == "VALID": break
+                  print("waiting for build of", VER, "->", build and build["attributes"].get("processingState")); time.sleep(30)
+              if not build or build["attributes"].get("processingState") != "VALID":
+                  sys.exit("No processed build of %s yet." % VER)
+              if build["attributes"].get("expired"): sys.exit("The newest build of %s has expired." % VER)
+              bid = build["id"]; print("Build of", VER, ":", build["attributes"].get("version"), bid)
+              if build["attributes"].get("usesNonExemptEncryption") is None:
+                  # the app only uses the platform's standard HTTPS: no proprietary encryption
+                  call("PATCH", f"builds/{bid}", data=json.dumps({"data": {"type": "builds", "id": bid, "attributes": {"usesNonExemptEncryption": False}}}))
+              _, vl = call("GET", f"apps/{app_id}/appStoreVersions", params={"filter[versionString]": VER, "limit": 1})
+              v = (vl.get("data") or [None])[0]
+              if not v:
+                  code, made = call("POST", "appStoreVersions", data=json.dumps({"data": {"type": "appStoreVersions",
+                      "attributes": {"platform": "IOS", "versionString": VER, "releaseType": "AFTER_APPROVAL"},
+                      "relationships": {"app": {"data": {"type": "apps", "id": app_id}}}}}))
+                  if code >= 400: sys.exit("Could not create version %s." % VER)
+                  v = made["data"]; print("Created version", VER, v["id"])
+              code, _ = call("PATCH", f"appStoreVersions/{v['id']}/relationships/build", data=json.dumps({"data": {"type": "builds", "id": bid}}))
+              if code >= 400: sys.exit("Could not attach the build to %s." % VER)
+              _, locs = call("GET", f"appStoreVersions/{v['id']}/appStoreVersionLocalizations", params={"limit": 20})
+              for loc in locs.get("data") or []:
+                  lang = loc["attributes"]["locale"].split("-")[0]
+                  call("PATCH", f"appStoreVersionLocalizations/{loc['id']}", data=json.dumps({"data": {"type": "appStoreVersionLocalizations",
+                      "id": loc["id"], "attributes": {"whatsNew": WHATS_NEW.get(lang, WHATS_NEW["en"])}}}))
+                  print("What's New set for", loc["attributes"]["locale"])
 
           # The version we intend to put in front of a reviewer.
           #
@@ -137,6 +181,15 @@ jobs:
           # providing a demo account" — this was empty and demoAccountRequired was
           # false, so App Review was never given a way in at all. Set it every time
           # rather than trusting that it stuck.
+          REVIEW_NOTES_UPDATE = (
+              "UPDATE 1.1.5: the app now loads the live MsouWout web app (msouwout.com) inside the native shell, "
+              "so the home screen shows the full ecosystem (rides, deliveries, MyPlopPlop shopping, event tickets).\n\n"
+              "MsouWout serves riders and drivers in Haiti. All sign-in happens INSIDE the app. Tap \"Konekte\" at the "
+              "top right of the home screen, then choose:\n\n"
+              "1) CUSTOMER (\"Kliyan / Pasaje\"): phone 0000 0000 -> ride history and an in-app \"Delete my account\" option.\n"
+              "2) DRIVER (\"Chofe\"): phone 0000 0000, PIN 0000 -> driver dashboard (demo mode) and \"Delete my account\".\n\n"
+              "The Sign-In field provided is the driver demo (0000 0000 / 0000). Thank you for the review."
+          )
           REVIEW_NOTES = (
               "RESPONSE TO THE PREVIOUS REJECTION (Guideline 2.1(a), submission "
               "b109102d-5aef-4826-a790-20f6a548952a, reviewed July 7 on iPad Pro 11-inch):\n\n"
@@ -168,7 +221,7 @@ jobs:
               "demoAccountName": "0000 0000",
               "demoAccountPassword": "0000",
               "demoAccountRequired": True,
-              "notes": REVIEW_NOTES,
+              "notes": REVIEW_NOTES_UPDATE if VER else REVIEW_NOTES,
           }
 
           code, detail = call("GET", f"appStoreVersions/{vid}/appStoreReviewDetail")
