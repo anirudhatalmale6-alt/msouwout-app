@@ -144,6 +144,21 @@ jobs:
                       "id": loc["id"], "attributes": {"whatsNew": WHATS_NEW.get(lang, WHATS_NEW["en"])}}}))
                   print("What's New set for", loc["attributes"]["locale"])
 
+              # Apple's 2025 age-rating questions, never answered for this app: an unanswered one makes the
+              # version "not in valid state". Answered truthfully: no dating, no social media; riders CAN share
+              # their live ride location with family (WhatsApp share / SOS), so sharedLocation = True.
+              ANSWERS = {"datingAndRelationships": False, "sharedLocation": True, "socialMedia": False, "socialMediaAgeRestricted": False}
+              _, infos = call("GET", f"apps/{app_id}/appInfos", params={"limit": 5})
+              for inf in infos.get("data") or []:
+                  if inf["attributes"].get("state") not in ("PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED"): continue
+                  _, ard = call("GET", f"appInfos/{inf['id']}/ageRatingDeclaration")
+                  d = ard.get("data") or {}
+                  todo = {k: v for k, v in ANSWERS.items() if (d.get("attributes") or {}).get(k) is None}
+                  if d and todo:
+                      code, _ = call("PATCH", f"ageRatingDeclarations/{d['id']}", data=json.dumps({"data": {"type": "ageRatingDeclarations", "id": d["id"], "attributes": todo}}))
+                      print("Age rating answers", todo, "->", code)
+                      if code >= 400: sys.exit("Could not answer the age-rating questions.")
+
           # The version we intend to put in front of a reviewer.
           #
           # READY_FOR_REVIEW belongs in this list: attaching a version to a review
@@ -280,6 +295,8 @@ jobs:
                            "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub_id}},
                            "appStoreVersion": {"data": {"type": "appStoreVersions", "id": vid}}}}
           }))
+          if code == 409 and "not in valid state" in json.dumps(_):
+              sys.exit("Apple says the version is not reviewable yet (something in App Store Connect is incomplete). Run asc-diagnose.")
           if code == 409:
               print("Version was already attached to the submission.")
           elif code >= 400:
