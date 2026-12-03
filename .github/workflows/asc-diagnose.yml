@@ -69,6 +69,32 @@ jobs:
               flag = "  <-- NOT ANSWERED" if v is None else ""
               print(f"  {k} = {v}{flag}")
 
+          # 3 Dec 2026: what keeps the NEW version (1.1.5) from being reviewable
+          print("\n=== version 1.1.5 completeness ===")
+          _, vl = get(f"apps/{app_id}/appStoreVersions", **{"filter[versionString]": "1.1.5", "limit": 1})
+          for v in vl.get("data", []):
+              vid = v["id"]; print("version", vid, v["attributes"])
+              c, b = get(f"appStoreVersions/{vid}/build"); bd = (b.get("data") or {}) if isinstance(b, dict) else {}
+              print("build:", bd.get("id"), (bd.get("attributes") or {}).get("usesNonExemptEncryption"), (bd.get("attributes") or {}).get("processingState"))
+              _, locs = get(f"appStoreVersions/{vid}/appStoreVersionLocalizations", **{"limit": 20})
+              for l in locs.get("data", []):
+                  a = l["attributes"]
+                  print(" loc", a.get("locale"), {k: (len(a[k]) if isinstance(a.get(k), str) else a.get(k)) for k in ("description", "keywords", "whatsNew", "supportUrl", "marketingUrl", "promotionalText")})
+                  _, sets = get(f"appStoreVersionLocalizations/{l['id']}/appScreenshotSets", **{"limit": 30})
+                  for ss in sets.get("data", []):
+                      _, shots = get(f"appScreenshotSets/{ss['id']}/appScreenshots", **{"limit": 20})
+                      print("    screenshots", ss["attributes"].get("screenshotDisplayType"), len(shots.get("data", [])))
+          _, infos = get(f"apps/{app_id}/appInfos", **{"limit": 5})
+          for inf in infos.get("data", []):
+              print("appInfo", inf["id"], inf["attributes"])
+              c, ar2 = get(f"appInfos/{inf['id']}/ageRatingDeclaration")
+              at2 = (ar2.get("data") or {}).get("attributes", {}) if isinstance(ar2, dict) else {}
+              print(" ageRating status", c, "unanswered:", [k for k, x in at2.items() if x is None])
+              print(" ageRating all:", json.dumps(at2)[:1500])
+              _, il = get(f"appInfos/{inf['id']}/appInfoLocalizations", **{"limit": 10})
+              for x in il.get("data", []):
+                  print(" infoLoc", x["attributes"].get("locale"), "privacyPolicyUrl=", x["attributes"].get("privacyPolicyUrl"), "name=", x["attributes"].get("name"))
+
           print("\n=== app info / review submission ===")
           code, subs = get(f"apps/{app_id}/reviewSubmissions", **{"limit": 5})
           for s in subs.get("data", []) if isinstance(subs, dict) else []:
